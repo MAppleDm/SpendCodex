@@ -2,7 +2,7 @@
 
 The person's clarifications override the [original AI-generated brief](brief.ru.md). The current product direction is
 AI-first expense capture (0.3), from typed notes and, since 0.4.0, receipt photos read by DeepSeek, with manual export/restore
-and secondary manual entry.
+and a form for correcting drafts and saved expenses.
 
 ## The rule: spending, not balances
 
@@ -32,7 +32,7 @@ account?" goes against this rule.
   found the line under every new record awkward). A record is deleted by swiping it right in the journal (also a TalkBack
   action); a deletion, by swipe or on the record page, offers "bring back" for a few seconds. Unknown references require review. Invalid amounts, currencies,
   dates, tags or an amount absent from the note block the AI save action. Income/transfer/balance intent is refused.
-- Manual entry is the page-with-plus action beside search. It also handles corrections and receipt attachment.
+- The expense form opens from a saved record or a draft under review. It also handles receipt attachments.
 - The main feed and default search contain expenses and purchase refunds. No new income/transfer/adjustment picker,
   income category creation, opening balance entry or reconciliation UI exists. There are no payment methods (see above).
 - Previously stored non-expense types remain editable and searchable through explicit legacy type filters. JSON data,
@@ -51,7 +51,7 @@ account?" goes against this rule.
   A saved key is enough to use primary input; the old `ai_enabled` setting survives only for export/restore compatibility.
 - Typing alone never calls the API. A synchronous busy guard prevents concurrent sends. Editing or cancelling cancels the
   HTTP request. Stable IDs derived from a batch UUID keep retries and repeated confirmations idempotent. Saving freezes
-  input briefly so the text cannot be cleared underneath a newer note. Failures retain the note and expose retry/manual entry.
+  input briefly so the text cannot be cleared underneath a newer note. Failures retain the note and offer retry when possible.
 - `origin=ai` and `input_text` preserve provenance. Export instructions identify categories and tags as classifications,
   so downstream models do not treat generated labels as independently confirmed financial facts.
 - Processing input needs a network connection. Stored history, manual entry, photo handling and export/restore remain usable
@@ -75,26 +75,36 @@ account?" goes against this rule.
   person gives it ("edit" opens the form with the photos); it and a photo no receipt came from are reported above the
   result. Records from 0.4.0 split by category stay as they are. Unlike a typed line, a receipt is **always shown for a
   check** and recorded only by "record" (the author's choice). Malformed answers (wrong photo numbers, non-string items, the line's function) refuse the whole answer.
-- Statuses `unreadable`, `not_a_purchase` and `unsupported` (refund receipts, income) are explained; the manual form then
-  opens with the photos attached. Typing in the line while photos are read leaves both alone; the line is kept afterwards.
+- Each receipt can be corrected in the expense form. Done returns that draft and its attachments to the same review.
+  Back leaves the original draft intact. Only the final Record action saves the batch, including the photos, atomically.
+  Review and editing show one item per line. An untouched note keeps its original separators.
+- Statuses `unreadable`, `not_a_purchase` and `unsupported` (refund receipts, income) are explained without creating a draft.
+  Typing in the line while photos are read leaves both alone. The line is kept afterwards.
 - Photos are compressed and stripped of EXIF as before; DeepSeek gets a copy downsized to about 1.69 MP, the size it would
   scale to itself, so uploads stay small and text is not scaled twice. Photo calls get longer HTTP timeouts.
 - Not verified against the live API in automated tests (no user key is used); the request shape follows the official
   vision guide (`image_url` with a base64 data URL in the user message).
 
-## Logs (0.4.1)
+## Logs and paired exports
 
-- The author asked for logs "in one folder on the phone", sent from the settings as a .zip, "можно не скупиться на память".
-  `AppLog` writes to `files/logs` (private storage): one file a day, a new one past 8 MB, at most 2 GB in all (in effect
-  no limit, as the author asked), the oldest deleted first; lines are also mirrored to logcat. Uncaught exceptions are
-  written before the app ends.
-- Logged: start (version, Android, device), lifecycle and shares, every DeepSeek call (what was sent, minus images and key;
-  HTTP code and time; the model's tool arguments as written), what was shown to check or recorded, deletions, form saves,
-  photo failures, export/restore and update results, with stack traces.
-- **Settings → Send logs (.zip)** packs the log files with `device.txt` (app, Android, device, locale, zone, the app's
-  choices, whether a key is saved) and `logcat.txt` (the app's own logcat), shared like an export. The key is never written
-  (anything shaped `sk-…` is masked); typed lines and receipts are, which the hint says. Logs are not in Android backups,
-  and "erase everything" deletes them.
+- `AppLog` writes daily files in private `files/logs`, rotates them at 8 MiB and retains up to 10 GiB, oldest out first.
+  Lines are mirrored to logcat. Uncaught exceptions are written before the app ends.
+- `Usage` events identify a foreground session and record screen intervals, the visible dates on entry and after a
+  scroll, calendar navigation, line starts and clears, search result counts and filters. A batch ID links recognition,
+  retries and confirmation. Draft IDs link model results to individual reviews and saved records. Field names and
+  note change types describe edits without collecting keystrokes or search terms. An open screen alone cannot
+  tell us what the person read.
+- **Settings → Save logs and history** writes a restorable backup and a separate diagnostics ZIP to the same local
+  `Downloads/YYYY-MM-DD/` folder. Each pair shares one timestamp. MediaStore keeps both files pending until complete.
+  On Android 8–9 only, the app requests write access and stages temporary files in that folder. Failures trigger cleanup
+  of the current pair. The backup reminder changes only on success. Exports remain outside the app after a reset.
+- Log packing snapshots file lengths on the writer thread and streams that prefix in 64 KiB chunks on an IO thread.
+  The ZIP can grow independently of the size limit on restorable journal backups.
+- Diagnostics also cover startup, shares, submitted text, DeepSeek responses and timings, review and save results,
+  deletions, photo failures, exports, restores, updates and stack traces.
+- **Settings → Send logs (.zip)** shares the diagnostic archive separately. It includes `device.txt` (app and OS
+  versions, device, locale, zone and settings) and `logcat.txt` (the app's logcat). The API key is excluded and
+  key-shaped strings are masked. Android backups exclude internal log files and “Erase everything” clears them.
 
 ## Money and time
 

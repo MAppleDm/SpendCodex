@@ -8,6 +8,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 import java.time.format.TextStyle
 
 /** Amounts and dates as people read them, in the chosen language. Files never use these: they have their own machine form. */
@@ -31,7 +32,8 @@ object Format {
     private val dayMonth get() = DateTimeFormatter.ofPattern(if (Lang.en) "MMMM d" else "d MMMM", Lang.current.locale)
     private val dayMonthYear get() = DateTimeFormatter.ofPattern(if (Lang.en) "MMMM d, yyyy" else "d MMMM yyyy", Lang.current.locale)
     private val shortDay get() = DateTimeFormatter.ofPattern(if (Lang.en) "MMM d" else "d MMM", Lang.current.locale)
-    private val numeric get() = DateTimeFormatter.ofPattern("dd.MM.yyyy")
+    private val numeric = DateTimeFormatter.ofPattern("dd.MM.uuuu").withResolverStyle(ResolverStyle.STRICT)
+    private val digits = DateTimeFormatter.ofPattern("ddMMuuuu").withResolverStyle(ResolverStyle.STRICT)
     private val clock = DateTimeFormatter.ofPattern("HH:mm")
 
     private fun weekday(d: LocalDate) = d.dayOfWeek.getDisplayName(TextStyle.SHORT, Lang.current.locale).lowercase().trimEnd('.')
@@ -62,13 +64,22 @@ object Format {
 
     fun numericDate(d: LocalDate): String = d.format(numeric)
 
-    fun parseNumericDate(text: String): LocalDate? = runCatching { LocalDate.parse(text.trim(), numeric) }.getOrNull()
-        ?: runCatching { LocalDate.parse(text.trim()) }.getOrNull()
+    fun parseNumericDate(text: String): LocalDate? {
+        val value = text.trim()
+        val pattern = when {
+            '.' in value -> numeric
+            '-' in value -> DateTimeFormatter.ISO_LOCAL_DATE
+            else -> digits
+        }
+        return runCatching { LocalDate.parse(value, pattern) }.getOrNull()
+    }
 
     fun time(t: LocalTime): String = t.format(clock)
 
     fun parseTime(text: String): LocalTime? {
-        val m = Regex("^([01]?\\d|2[0-3])[:.]([0-5]\\d)$").matchEntire(text.trim()) ?: return null
+        val value = text.trim()
+        val separated = if (value.length == 4 && value.all(Char::isDigit)) value.take(2) + ":" + value.takeLast(2) else value
+        val m = Regex("^([01]?\\d|2[0-3])[:.]([0-5]\\d)$").matchEntire(separated) ?: return null
         return LocalTime.of(m.groupValues[1].toInt(), m.groupValues[2].toInt())
     }
 

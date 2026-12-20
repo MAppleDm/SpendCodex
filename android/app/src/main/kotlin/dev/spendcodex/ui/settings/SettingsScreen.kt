@@ -1,5 +1,10 @@
 package dev.spendcodex.ui.settings
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -24,8 +29,10 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import dev.spendcodex.Texts
 import dev.spendcodex.coreui.AppTheme
 import dev.spendcodex.coreui.Hairline
@@ -72,9 +79,10 @@ fun SettingsScreen(
             Hairline()
             SectionCaption(Texts.MAINTENANCE)
             StatRow(Texts.DATA, "›", Modifier.testTag("settings-data"), onClick = onData)
-            val logs by produceState<Long?>(null, u.logsBusy) { value = vm.logsSize() }
+            SavePairRow(u, vm)
+            val logs by produceState<Long?>(null, u.exporting) { if (!u.exporting) value = vm.logsSize() }
             StatRow(Texts.LOGS, if (u.logsBusy) "…" else logs?.let(Texts::logsSize).orEmpty() + " ↗", Modifier.testTag("settings-logs"),
-                enabled = !u.logsBusy, onClick = vm::onSendLogs)
+                enabled = !u.exporting, onClick = vm::onSendLogs)
             Hint(if (u.logsFailed) Texts.LOGS_FAILED else Texts.LOGS_HINT, color = if (u.logsFailed) c.error else Color.Unspecified)
             Hairline(Modifier.padding(top = 8.dp))
             StatRow(Texts.LANGUAGE, Texts.LANGUAGE_NAME, Modifier.testTag("settings-language"), onClick = vm::onLanguage)
@@ -105,10 +113,38 @@ fun SettingsScreen(
             Hairline(Modifier.padding(top = 8.dp))
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(Texts.ERASE_HINT, style = AppTheme.type.caption, modifier = Modifier.weight(1f))
-                TextAction(if (u.eraseArmed) Texts.ERASE_CONFIRM else Texts.ERASE, { if (vm.onErase()) onErased() }, Modifier.testTag("settings-erase"), color = c.error)
+                TextAction(if (u.eraseArmed) Texts.ERASE_CONFIRM else Texts.ERASE, { if (vm.onErase()) onErased() }, Modifier.testTag("settings-erase"), color = c.error, enabled = !u.exporting)
             }
             Spacer(Modifier.padding(bottom = 24.dp))
         }
+    }
+}
+
+@Composable
+private fun SavePairRow(ui: SettingsUi, vm: SettingsViewModel) {
+    val context = LocalContext.current
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) vm.onDownload() else vm.onDownloadDenied()
+    }
+    val state = ui.download
+    val value = when (state) {
+        DownloadStatus.History -> "…"
+        is DownloadStatus.Logs -> "${state.percent}%"
+        else -> "2 ZIP ↓"
+    }
+    StatRow(Texts.SAVE_PAIR, value, Modifier.testTag("settings-save-pair"), enabled = !ui.exporting) {
+        val write = Manifest.permission.WRITE_EXTERNAL_STORAGE
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q || ContextCompat.checkSelfPermission(context, write) == PackageManager.PERMISSION_GRANTED) {
+            vm.onDownload()
+        } else permission.launch(write)
+    }
+    when (state) {
+        DownloadStatus.Idle -> Hint(Texts.SAVE_PAIR_HINT)
+        DownloadStatus.History -> Hint(Texts.SAVING_HISTORY)
+        is DownloadStatus.Logs -> Hint(Texts.SAVING_LOGS)
+        is DownloadStatus.Saved -> Hint(Texts.pairSaved(state.day), color = AppTheme.colors.confirm)
+        DownloadStatus.Denied -> Hint(Texts.SAVE_PAIR_DENIED, color = AppTheme.colors.error)
+        DownloadStatus.Failed -> Hint(Texts.SAVE_PAIR_FAILED, color = AppTheme.colors.error)
     }
 }
 

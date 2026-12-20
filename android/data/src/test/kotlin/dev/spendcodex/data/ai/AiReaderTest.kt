@@ -215,7 +215,7 @@ class AiReaderTest {
         assertEquals(listOf("кофе", "дом"), receipt.draft.tags)
         assertEquals(Origin.Ai, receipt.draft.origin)
         assertNull(receipt.draft.inputText)
-        assertEquals(AiReceipt(0, listOf(0, 1), "1290.50"), receipt.receipt)
+        assertEquals(AiReceipt(0, listOf(0, 1), "1290.50", listOf("Кофе 3в1 340.50", "Круассан 500.00", "Средство для посуды 450.00")), receipt.receipt)
         assertTrue(receipt.amountInText)
         assertTrue(receipt.issues.isEmpty())
     }

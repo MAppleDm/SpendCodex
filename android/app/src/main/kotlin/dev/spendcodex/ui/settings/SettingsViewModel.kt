@@ -7,7 +7,10 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.spendcodex.coreui.Palette
 import dev.spendcodex.Texts
+import dev.spendcodex.data.backup.Backups
 import dev.spendcodex.data.backup.DocAssets
+import dev.spendcodex.data.backup.ExportKind
+import dev.spendcodex.data.backup.ExportScope
 import dev.spendcodex.data.domain.Currencies
 import dev.spendcodex.data.log.AppLog
 import dev.spendcodex.data.repo.Ledger
@@ -16,9 +19,14 @@ import dev.spendcodex.data.settings.Language
 import dev.spendcodex.data.settings.SecretStore
 import dev.spendcodex.data.settings.Settings
 import dev.spendcodex.ui.shareFile
+import java.io.OutputStream
+import java.time.Clock
+import java.time.LocalDateTime
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +35,15 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+sealed interface DownloadStatus {
+    data object Idle : DownloadStatus
+    data object History : DownloadStatus
+    data class Logs(val percent: Int) : DownloadStatus
+    data class Saved(val day: String) : DownloadStatus
+    data object Denied : DownloadStatus
+    data object Failed : DownloadStatus
+}
 
 data class SettingsUi(
     val currencyOpen: Boolean = false,
@@ -40,7 +57,10 @@ data class SettingsUi(
     /** The logs are being packed into a .zip; [logsFailed]: the last try did not work. */
     val logsBusy: Boolean = false,
     val logsFailed: Boolean = false,
-)
+    val download: DownloadStatus = DownloadStatus.Idle,
+) {
+    val exporting get() = logsBusy || download is DownloadStatus.History || download is DownloadStatus.Logs
+}
 
 data class SettingsUiState(
     val ui: SettingsUi = SettingsUi(),
@@ -56,6 +76,8 @@ class SettingsViewModel @Inject constructor(
     private val ledger: Ledger,
     private val docs: DocAssets,
     @ApplicationContext private val context: Context,
+    private val backups: Backups,
+    private val clock: Clock,
 ) : ViewModel() {
     private val ui = MutableStateFlow(SettingsUi())
 
@@ -103,15 +125,57 @@ class SettingsViewModel @Inject constructor(
 
     suspend fun logsSize(): Long = withContext(Dispatchers.IO) { AppLog.size() }
 
+    private fun writeLogs(out: OutputStream, progress: (Int) -> Unit = {}) {
+        val extras = LogReport.extras(context, settings.choices.value, settings.theme.value, secrets.hasKey.value)
+        AppLog.zip(out, extras, progress)
+    }
+
+    fun onDownloadDenied() {
+        if (!ui.value.exporting) ui.update { it.copy(download = DownloadStatus.Denied) }
+    }
+
+    fun onDownload() {
+        if (ui.value.exporting) return
+        ui.update { it.copy(download = DownloadStatus.History, eraseArmed = false) }
+        val time = LocalDateTime.now(clock)
+        viewModelScope.launch {
+            try {
+                val day = withContext(Dispatchers.IO) {
+                    AppLog.i(TAG, "saving history and logs to Downloads")
+                    val pair = DownloadPair(time, backup = { out ->
+                        backups.write(ExportKind.Backup, ExportScope(), out)
+                    }, logs = { out ->
+                        val job = currentCoroutineContext()
+                        ui.update { it.copy(download = DownloadStatus.Logs(0)) }
+                        writeLogs(out) { percent ->
+                            job.ensureActive()
+                            ui.update { it.copy(download = DownloadStatus.Logs(percent)) }
+                        }
+                    })
+                    pair.save(context.contentResolver)
+                    settings.markBackup(clock.millis())
+                    pair.day
+                }
+                AppLog.i(TAG, "saved both archives for $day")
+                ui.update { it.copy(download = DownloadStatus.Saved(day)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "could not save both archives", e)
+                ui.update { it.copy(download = DownloadStatus.Failed) }
+            }
+        }
+    }
+
     /** Every log file, with what the phone is and the app's choices (never the key), as one .zip to send. */
     fun onSendLogs() {
-        if (ui.value.logsBusy) return
-        ui.update { it.copy(logsBusy = true, logsFailed = false) }
+        if (ui.value.exporting) return
+        ui.update { it.copy(logsBusy = true, logsFailed = false, eraseArmed = false) }
         viewModelScope.launch {
             AppLog.i(TAG, "sending the logs")
             val ok = try {
                 shareFile(context, LogReport.fileName(), "application/zip", Texts.SHARE_TITLE) { out ->
-                    withContext(Dispatchers.IO) { AppLog.zip(out, LogReport.extras(context, settings.choices.value, settings.theme.value, secrets.hasKey.value)) }
+                    withContext(Dispatchers.IO) { writeLogs(out) }
                 }
                 true
             } catch (e: CancellationException) { throw e }
@@ -124,6 +188,7 @@ class SettingsViewModel @Inject constructor(
 
     /** The first tap arms the button; the second erases. True when erased. */
     fun onErase(): Boolean {
+        if (ui.value.exporting) return false
         if (!ui.value.eraseArmed) {
             ui.update { it.copy(eraseArmed = true) }
             return false

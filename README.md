@@ -42,8 +42,11 @@ Search combines text, dates, categories, tags and currencies, and can export its
 receipt can take several), or share photos to SpendCodex from the gallery. DeepSeek reads each receipt as one purchase:
 one record for the total paid, with the shop, the date and time on the receipt, the main category, every line (delivery
 and discounts included) in the note and the photos attached. Screenshots of one order, its summary and its list of
-items, are one receipt. You check the result and tap **Record**. If no total was found, or a photo was not read, it says
-so before you record. Photos go to DeepSeek downsized and without metadata.
+items, are one receipt. Photos go to DeepSeek downsized and without metadata.
+
+During review, tap a thumbnail to zoom in or **Show all items** to expand a long receipt. Tap **Enter amount** for a
+missing total or **Edit** beside any purchase. **Done** returns to the review with your changes. Back cancels the edit.
+**Record** or **Record all** saves the purchases together. Edits stay on the phone and require no further upload.
 
 To attach up to 10 photos to a record, tap the edit icon next to **Receipt photos** and choose **Camera** or **From gallery**.
 The phone compresses the attached copies. Tap a thumbnail to zoom. Photo changes apply when you save the record.
@@ -60,9 +63,15 @@ categories with keywords and existing tag names to DeepSeek. Past records and re
 The key is encrypted on the device, used for authentication and excluded from exports. Saved records stay on the
 phone; there is no device sync.
 
-**Settings → Send logs (.zip)** packs the app's log for whoever helps you find a fault: DeepSeek requests and answers,
-errors and crashes, kept only on the phone (up to 2 GB, the oldest removed). The key is never written; your records
-and receipts are. "Erase everything" erases the logs too.
+**Settings → Save logs and history** saves two ZIPs in `Downloads/YYYY-MM-DD/` using the phone's local date.
+The `spendcodex-backup-…` archive contains the full, restorable journal with photos. The `spendcodex-logs-…` archive
+contains diagnostics. Matching timestamps pair the files, so saving again preserves earlier copies. Android 8 and 9
+ask for storage permission on first use. Both files are unencrypted and remain in Downloads after erasing the app's data.
+
+**Settings → Send logs (.zip)** still shares just the diagnostics. SpendCodex keeps up to 10 GiB of local logs,
+removing the oldest files first. These include submitted expenses, DeepSeek responses, screen visits, search filter
+counts, changed fields, errors and crashes. Search terms, unsent drafts, photos and the API key are excluded from
+these events. Only share the archives with someone you trust.
 
 Under **Settings → Data**:
 

@@ -1,5 +1,6 @@
 package dev.spendcodex
 
+import dev.spendcodex.data.ai.AiIssue
 import dev.spendcodex.data.backup.ImportError
 import dev.spendcodex.data.backup.ImportProblem
 import dev.spendcodex.data.domain.AccountKind
@@ -77,6 +78,17 @@ object Texts {
         "Photograph the whole receipt, straight on. A long receipt can take several photos.")
     val PHOTO_READING get() = t("DeepSeek читает чек…", "DeepSeek is reading the receipt…")
     val PHOTO_RESULT get() = t("Проверь чек перед записью", "Check the receipt before recording")
+    fun checkReceipts(n: Int) = t("Проверь чеки · $n", "Check receipts · $n")
+    val EDIT_RECEIPT get() = t("Исправить чек", "Edit receipt")
+    fun receiptIssue(issue: AiIssue) = when (issue) {
+        AiIssue.Currency -> t("Выбери валюту чека.", "Choose the receipt currency.")
+        AiIssue.Date -> t("Укажи дату покупки не позднее сегодняшней.", "Choose today or an earlier purchase date.")
+        AiIssue.Time -> t("Укажи время покупки или выбери «не указано».", "Enter the purchase time or choose “not set”.")
+        AiIssue.Tags -> t("Проверь теги. Их можно оставить пустыми.", "Check the tags. You can leave them blank.")
+    }
+    val RECORD_ALL get() = t("записать все", "record all")
+    val SHOW_ITEMS get() = t("Все позиции", "Show all items")
+    val HIDE_ITEMS get() = t("Свернуть", "Show less")
     val PHOTO_UNREADABLE get() = t("Не получилось прочитать суммы. Сфотографируй чек ближе и ровнее или выбери другой снимок.",
         "The amounts could not be read. Photograph the receipt closer and straighter, or choose another image.")
     val PHOTO_NOT_PURCHASE get() = t("На фото не нашлось покупки. Сфотографируй чек или скриншот оплаты.",
@@ -85,7 +97,7 @@ object Texts {
     fun photosSkipped(n: Int) = t("Не удалось открыть фото: $n.", "Could not open photos: $n.")
     val PHOTOS_LIMIT get() = t("Разобраны первые 10 фото.", "Only the first 10 photos were read.")
     fun receiptLabel(payee: String?, n: Int) = payee?.let { t("Чек «$it»", "Receipt “$it”") } ?: t("Чек ${n + 1}", "Receipt ${n + 1}")
-    fun receiptNoTotal(receipt: String) = t("$receipt: итог не найден. Укажи сумму сам.", "$receipt: no total found. Enter the amount yourself.")
+    fun receiptNoTotal(receipt: String) = t("$receipt без итога · ввести сумму", "$receipt has no total · enter amount")
     val AI_AUTH get() = t("DeepSeek не принял ключ или на нём нет баланса.", "DeepSeek refused the key, or it has no balance.")
 
     fun issue(i: LineIssue): String = when (i) {
@@ -378,14 +390,29 @@ object Texts {
     val MAINTENANCE get() = t("Обслуживание", "Maintenance")
     fun version(v: String) = t("Версия $v · MIT", "Version $v · MIT")
     val SOURCE get() = t("Исходный код на GitHub", "Source code on GitHub")
+    val SAVE_PAIR get() = t("Сохранить логи и историю", "Save logs and history")
+    val SAVE_PAIR_HINT get() = t(
+        "В «Загрузках» появится папка с сегодняшней датой. В ней будут логи и полная копия журнала с фото. Оба архива без пароля.",
+        "A dated folder in Downloads will contain the logs and a full journal backup with photos. Both archives are unencrypted.",
+    )
+    val SAVING_HISTORY get() = t("Сохраняю журнал и фото…", "Saving the journal and photos…")
+    val SAVING_LOGS get() = t("Упаковываю логи…", "Packing the logs…")
+    fun pairSaved(day: String) = t("Оба архива сохранены в «Загрузки/$day/».", "Both archives saved in Downloads/$day/.")
+    val SAVE_PAIR_FAILED get() = t("Не удалось сохранить оба архива. Проверь свободное место и попробуй ещё раз.", "Could not save both archives. Check available space and try again.")
+    val SAVE_PAIR_DENIED get() = t("Для записи в «Загрузки» разреши доступ к хранилищу в настройках телефона.", "Allow storage access in your phone settings to save to Downloads.")
     val LOGS get() = t("Отправить логи (.zip)", "Send logs (.zip)")
     val LOGS_HINT get() = t(
         "Логи могут содержать записи и чеки. Отправляй их только тому, кому доверяешь.",
         "Logs may contain entries and receipts. Share them only with someone you trust.",
     )
     val LOGS_FAILED get() = t("Не удалось собрать логи.", "Could not pack the logs.")
-    fun logsSize(bytes: Long) = if (bytes < 1_048_576) t("${(bytes + 1023) / 1024} КБ", "${(bytes + 1023) / 1024} KB")
-        else t(String.format(java.util.Locale.forLanguageTag("ru"), "%.1f МБ", bytes / 1_048_576.0), String.format(java.util.Locale.ROOT, "%.1f MB", bytes / 1_048_576.0))
+    fun logsSize(bytes: Long): String {
+        if (bytes < 1_048_576) return t("${(bytes + 1023) / 1024} КБ", "${(bytes + 1023) / 1024} KB")
+        val gb = bytes >= 1_073_741_824
+        val amount = bytes / if (gb) 1_073_741_824.0 else 1_048_576.0
+        return t(String.format(java.util.Locale.forLanguageTag("ru"), if (gb) "%.1f ГБ" else "%.1f МБ", amount),
+            String.format(java.util.Locale.ROOT, if (gb) "%.1f GB" else "%.1f MB", amount))
+    }
     val ERASE get() = t("стереть всё", "erase everything")
     val ERASE_CONFIRM get() = t("нажми ещё раз, чтобы стереть", "tap again to erase")
     val ERASE_HINT get() = t("Журнал хранится только здесь. Без резервной копии стёртое не вернуть.", "The journal is kept only here. Without a backup, erased data is gone.")

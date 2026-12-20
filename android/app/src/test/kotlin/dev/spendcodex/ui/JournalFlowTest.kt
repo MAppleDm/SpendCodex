@@ -124,7 +124,7 @@ class JournalFlowTest {
         val screens = Screens(
             nav, journal, operation, env.search(),
             DataViewModel(env.context, env.backups, env.ledger, env.settings, env.notices, env.clock),
-            SettingsViewModel(env.settings, env.secrets, env.ledger, env.docs, env.context),
+            SettingsViewModel(env.settings, env.secrets, env.ledger, env.docs, env.context, env.backups, env.clock),
             LockViewModel(AppLock(env.context)), UpdateViewModel(GitHubUpdates(env.context)),
         )
         compose.setContent { AppTheme(darkTheme = false) { AppRoot(screens) } }

@@ -62,7 +62,7 @@ data class AiDraft(val draft: Draft, val amountInText: Boolean, val unknownCateg
  * A receipt DeepSeek read from photos: one purchase, one operation. [photos]: the indices of the photos it is on (a long
  * receipt, or an order's summary and its list of items, can take several). [total]: the amount paid, as printed, if found.
  */
-data class AiReceipt(val index: Int, val photos: List<Int>, val total: String?)
+data class AiReceipt(val index: Int, val photos: List<Int>, val total: String?, val lines: List<String>)
 
 /** Why DeepSeek could not help. The line stays in the input for another try. */
 sealed class AiFailure(val detail: String, val retryable: Boolean) : Exception(detail) {
@@ -143,7 +143,7 @@ class AiReader(
             put("note", items.joinToString("; ").ifEmpty { null })
         }
         val ai = toDraft(op, "", ctx, needsAmount = false)
-        return ai.copy(draft = ai.draft.copy(inputText = null), amountInText = true, receipt = AiReceipt(index, photos, total))
+        return ai.copy(draft = ai.draft.copy(inputText = null), amountInText = true, receipt = AiReceipt(index, photos, total, items))
     }
 
     internal fun photoBody(photos: List<ByteArray>, ctx: AiContext): JsonObject = buildJsonObject {

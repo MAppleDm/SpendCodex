@@ -49,9 +49,11 @@ import dev.spendcodex.data.db.TypeTotal
 import dev.spendcodex.data.domain.CategoryKind
 import dev.spendcodex.data.domain.Filter
 import dev.spendcodex.data.domain.TxType
+import dev.spendcodex.ui.Usage
 import dev.spendcodex.ui.journal.FeedItem
 import dev.spendcodex.ui.journal.OperationRow
 import dev.spendcodex.ui.journal.feedItems
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 /** Finding any record: a few words and any mix of filters; the found set can go straight to an export. */
@@ -61,6 +63,13 @@ fun SearchScreen(state: SearchUiState, vm: SearchViewModel, onBack: () -> Unit, 
     val f = state.filter
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { if (f.isEmpty) runCatching { focus.requestFocus() } }
+    LaunchedEffect(f, state.loaded, state.period, state.totals) {
+        if (!state.loaded || f.isEmpty) return@LaunchedEffect
+        delay(400)
+        Usage.event("search_results", "text=${f.text.isNotBlank()} period=${state.period} " +
+            "categories=${f.categoryIds.size} tags=${f.tagIds.size} currencies=${f.currencies.size} " +
+            "types=${f.types.size} matches=${state.totals.sumOf { it.count }}")
+    }
     Column(modifier.fillMaxSize().background(AppTheme.colors.background).statusBarsPadding().imePadding()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp, end = 16.dp, top = 4.dp)) {
             IconAction(onBack, Texts.CD_BACK) { BackIcon(it) }

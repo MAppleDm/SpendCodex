@@ -1,5 +1,6 @@
 package dev.spendcodex.data.log
 
+import java.io.EOFException
 import java.io.File
 import java.io.OutputStream
 import java.io.PrintWriter
@@ -9,6 +10,7 @@ import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -22,8 +24,7 @@ import java.util.zip.ZipOutputStream
  */
 object AppLog {
     const val MAX_FILE = 8L * 1024 * 1024
-    // as good as no limit (the author's wish): a busy year of logs is a few tens of megabytes
-    const val MAX_TOTAL = 2L * 1024 * 1024 * 1024
+    const val MAX_TOTAL = 10L * 1024 * 1024 * 1024
     private const val PREFIX = "spendcodex-"
 
     @Volatile private var dir: File? = null
@@ -72,22 +73,42 @@ object AppLog {
         runCatching { writer.submit { current = null; files().forEach { it.delete() } }.get(5, TimeUnit.SECONDS) }
     }
 
-    /** All log files, then [extra] files (name to text), into one .zip. */
-    fun zip(out: OutputStream, extra: Map<String, String> = emptyMap()) {
-        flush()
-        ZipOutputStream(out).use { zip ->
+    /** Take a boundary between whole log entries on the writer thread. Stream the snapshot on the caller's IO thread. */
+    fun zip(out: OutputStream, extra: Map<String, String> = emptyMap(), progress: (Int) -> Unit = {}) {
+        val snapshot = writer.submit<List<Pair<File, Long>>> { files().map { it to it.length() } }.get()
+        val total = snapshot.sumOf { it.second }
+        val buffer = ByteArray(64 * 1024)
+        var copied = 0L
+        var percent = 0
+        progress(0)
+        ZipOutputStream(out.buffered(buffer.size)).use { zip ->
+            zip.setLevel(Deflater.BEST_SPEED)
             extra.forEach { (name, text) ->
                 zip.putNextEntry(ZipEntry(name))
-                zip.write(text.toByteArray(Charsets.UTF_8))
+                zip.write(mask(text).toByteArray(Charsets.UTF_8))
                 zip.closeEntry()
             }
-            files().forEach { file ->
+            for ((file, size) in snapshot) {
                 zip.putNextEntry(ZipEntry("logs/${file.name}").apply { time = file.lastModified() })
-                // a file still being written is copied as far as it goes
-                runCatching { file.inputStream().use { it.copyTo(zip) } }
+                file.inputStream().use { input ->
+                    var remaining = size
+                    while (remaining > 0) {
+                        val read = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+                        if (read < 0) throw EOFException(file.name)
+                        zip.write(buffer, 0, read)
+                        remaining -= read
+                        copied += read
+                        val now = (copied * 100 / total).toInt()
+                        if (now > percent && now < 100) {
+                            percent = now
+                            progress(now)
+                        }
+                    }
+                }
                 zip.closeEntry()
             }
         }
+        progress(100)
     }
 
     /** Writes the crash itself, then lets the system's handler end the app as before. */

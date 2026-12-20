@@ -10,6 +10,8 @@ keystore.properties
 *.pfx
 
 # local journals and generated exports
+.codex-attachments/
+spendcodex-logs-*.zip
 *.db
 *.db-*
 *.sqlite

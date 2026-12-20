@@ -22,6 +22,8 @@ import dev.spendcodex.coreui.AppTheme
 import dev.spendcodex.coreui.CoreTexts
 import dev.spendcodex.coreui.Palette
 import dev.spendcodex.data.log.AppLog
+import dev.spendcodex.ui.TrackScreen
+import dev.spendcodex.ui.Usage
 import dev.spendcodex.data.settings.Language
 import dev.spendcodex.data.settings.Settings
 import dev.spendcodex.ui.AppRoot
@@ -73,7 +75,10 @@ class MainActivity : FragmentActivity() {
                     // the window behind the pages takes the palette too, so nothing of the other one shows at the edges
                     val background = AppTheme.colors.background.toArgb()
                     SideEffect { window.decorView.setBackgroundColor(background) }
-                    if (locked) LockScreen(onOpen = ::askToUnlock) else AppRoot(screens)
+                    if (locked) {
+                        TrackScreen("lock")
+                        LockScreen(onOpen = ::askToUnlock)
+                    } else AppRoot(screens)
                 }
             }
         }
@@ -102,12 +107,12 @@ class MainActivity : FragmentActivity() {
             intent.action == Intent.ACTION_SEND && type.startsWith("image/") ->
                 IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let {
                     nav.home()
-                    journal.onPhotos(listOf(it))
+                    journal.onPhotos(listOf(it), source = "share")
                 }
             intent.action == Intent.ACTION_SEND_MULTIPLE && type.startsWith("image/") ->
                 IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let {
                     nav.home()
-                    journal.onPhotos(it)
+                    journal.onPhotos(it, source = "share")
                 }
         }
     }
@@ -138,6 +143,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        Usage.background()
         AppLog.d("App", "background")
         lock.onBackground()
     }
@@ -145,6 +151,7 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         AppLog.d("App", "foreground")
+        Usage.foreground()
         lock.onForeground()
         journal.onForeground()
     }

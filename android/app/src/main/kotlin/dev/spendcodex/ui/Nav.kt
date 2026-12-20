@@ -2,6 +2,7 @@ package dev.spendcodex.ui
 
 import androidx.lifecycle.ViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.spendcodex.data.ai.AiIssue
 import dev.spendcodex.data.backup.ExportScope
 import dev.spendcodex.data.domain.Draft
 import dev.spendcodex.data.domain.Filter
@@ -17,6 +18,8 @@ import kotlinx.coroutines.flow.update
 /** What the operation page opens for: a new record (with what is already known, receipt photos too) or a stored one. */
 sealed interface OperationRequest {
     data class New(val draft: Draft, val photos: List<ReceiptPhoto> = emptyList()) : OperationRequest
+    /** A receipt under review goes back to its batch. Only the journal can record that batch. */
+    data class ReviewReceipt(val draft: Draft, val photos: List<ReceiptPhoto>, val issues: Set<AiIssue>) : OperationRequest
     data class Edit(val id: String) : OperationRequest
 }
 
@@ -28,8 +31,7 @@ sealed interface Screen {
     val key: String
 
     data object Journal : Screen { override val key = "journal" }
-    /** [fromLine]: opened with what the quick line had; recording it here clears the line. */
-    data class Operation(val request: OperationRequest, val fromLine: Boolean = false, override val key: String = UUID.randomUUID().toString()) : Screen
+    data class Operation(val request: OperationRequest, override val key: String = UUID.randomUUID().toString()) : Screen
     data class Search(val filter: Filter = Filter(), override val key: String = UUID.randomUUID().toString()) : Screen
     data class Data(val scope: ExportScope? = null, override val key: String = UUID.randomUUID().toString()) : Screen
     data object Settings : Screen { override val key = "settings" }

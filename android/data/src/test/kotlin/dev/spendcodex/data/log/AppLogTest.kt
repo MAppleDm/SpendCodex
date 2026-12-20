@@ -10,6 +10,35 @@ import org.junit.Test
 
 class AppLogTest {
     @Test
+    fun `progress covers a fixed snapshot and extras are masked`() {
+        val folder = Files.createTempDirectory("logs").toFile()
+        AppLog.init(folder)
+        AppLog.i("Test", "earlier " + "a".repeat(150_000))
+        val progress = mutableListOf<Int>()
+        val output = ByteArrayOutputStream()
+        AppLog.zip(output, mapOf("logcat.txt" to "key sk-example-01234567890")) { percent ->
+            progress += percent
+            if (percent == 0) {
+                AppLog.i("Test", "written after snapshot")
+                AppLog.flush()
+            }
+        }
+        assertEquals(0, progress.first())
+        assertEquals(100, progress.last())
+        assertTrue(progress.size > 2 && progress.zipWithNext().all { (a, b) -> a < b })
+        ZipInputStream(output.toByteArray().inputStream()).use { input ->
+            assertEquals("logcat.txt", input.nextEntry.name)
+            assertEquals("key sk-…", input.readBytes().decodeToString())
+            assertTrue(input.nextEntry.name.startsWith("logs/"))
+            val log = input.readBytes().decodeToString()
+            assertTrue(log.contains("earlier"))
+            assertFalse(log.contains("written after snapshot"))
+        }
+        assertTrue(AppLog.files().single().readText().contains("written after snapshot"))
+        folder.deleteRecursively()
+    }
+
+    @Test
     fun `lines go to one folder, a key never does, and the folder comes out as a zip`() {
         val folder = Files.createTempDirectory("logs").toFile()
         AppLog.init(folder)

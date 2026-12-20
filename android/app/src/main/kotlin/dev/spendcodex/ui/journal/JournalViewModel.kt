@@ -22,11 +22,11 @@ import dev.spendcodex.data.domain.Draft
 import dev.spendcodex.data.domain.DraftBuilder
 import dev.spendcodex.data.domain.Filter
 import dev.spendcodex.data.domain.Origin
+import dev.spendcodex.data.domain.Problem
 import dev.spendcodex.data.domain.Transaction
 import dev.spendcodex.data.domain.TxType
 import dev.spendcodex.data.log.AppLog
 import dev.spendcodex.data.receipts.ReceiptImages
-import dev.spendcodex.data.receipts.ReceiptLimits
 import dev.spendcodex.data.receipts.ReceiptPhoto
 import dev.spendcodex.data.repo.Ledger
 import dev.spendcodex.data.repo.SaveResult
@@ -36,6 +36,8 @@ import dev.spendcodex.data.settings.Settings
 import dev.spendcodex.ui.CameraCapture
 import dev.spendcodex.ui.Notice
 import dev.spendcodex.ui.Notices
+import dev.spendcodex.ui.OperationRequest
+import dev.spendcodex.ui.Usage
 import java.time.Clock
 import java.time.LocalDate
 import java.time.ZonedDateTime
@@ -65,13 +67,26 @@ sealed interface AiUi {
      * Uncertain answers to a line stop here, and every receipt read from photos; an ordinary, validated line saves in one
      * step. [notes]: what concerns the photos as a whole (one not read, a receipt without a total).
      */
-    data class Result(val items: List<AiItem>, val notes: List<String> = emptyList()) : AiUi
+    data class Result(
+        val items: List<AiItem>,
+        val photoNotes: List<String> = emptyList(),
+        val unread: List<Int> = emptyList(),
+    ) : AiUi {
+        val missingTotals = items.mapIndexedNotNull { index, item ->
+            if (item.draft.amount.isNotBlank()) return@mapIndexedNotNull null
+            val label = Texts.receiptLabel(item.draft.payee.ifBlank { null }, index)
+            item.draft.id to Texts.receiptNoTotal(label)
+        }.toMap()
+        val notes = photoNotes + unread.map { Texts.photoUnread(it + 1) } + missingTotals.values
+        val canRecord = missingTotals.isEmpty() && items.isNotEmpty() && items.all { it.problems.isEmpty() }
+    }
 }
 
 /** One operation to record; from a receipt (the whole purchase), with its items as [caption] and the [photos] it is to keep. */
 data class AiItem(
     val draft: Draft, val title: String, val amount: String, val warnings: List<String>, val problems: List<String>,
     val caption: String? = null, val photos: List<ReceiptPhoto> = emptyList(),
+    val issues: Set<AiIssue> = emptySet(),
 )
 
 /**
@@ -86,10 +101,8 @@ data class ComposerState(
     val ai: AiUi = AiUi.Idle,
     val fromPhotos: Boolean = false,
     val photos: List<ReceiptPhoto> = emptyList(),
+    val photoNotes: List<String> = emptyList(),
 )
-
-/** What the form starts from when correcting a single DeepSeek draft. */
-data class FormStart(val draft: Draft, val photos: List<ReceiptPhoto>, val fromLine: Boolean)
 
 data class JournalUiState(
     val loaded: Boolean = false,
@@ -142,31 +155,45 @@ class JournalViewModel @Inject constructor(
             loaded = true, today = d.today, rows = d.feed.rows, days = d.days, hasMore = d.feed.rows.size < d.days.sumOf { it.count },
             scrollRequest = d.feed.scrollRequest,
             names = d.names, todayTotals = d.totals, defaultAccountId = default, hasKey = key,
-            composer = c, canSend = !c.busy && c.text.isNotBlank() && c.ai !is AiUi.Result, notice = notice,
+            composer = c, canSend = !c.busy && !c.fromPhotos && c.text.isNotBlank() && c.ai !is AiUi.Result, notice = notice,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, JournalUiState())
 
     fun onText(text: String) {
         val old = composer.value
         if (old.text == text || old.saving) return
+        if (old.text.isEmpty() != text.isEmpty()) Usage.event(if (text.isEmpty()) "line_cleared" else "line_started")
         // photos are read whatever the line says
         if (old.fromPhotos) { composer.update { it.copy(text = text) }; return }
+        if (old.ai != AiUi.Idle) Usage.event("input_replaced", "batch=${old.batchId} reading=${old.busy}")
         request?.cancel()
         composer.value = ComposerState(text = text)
     }
 
     fun onSharedText(text: String) = onText(text.trim())
 
-    fun draftToEdit(): FormStart? {
+    fun draftToEdit(id: String? = null): OperationRequest? {
         val c = composer.value
         if (c.busy || c.saving) return null
-        val item = (c.ai as? AiUi.Result)?.items?.singleOrNull() ?: return null
-        onAiClose()
-        val id = UUID.randomUUID().toString()
-        val line = if (c.fromPhotos) null else c.text.trim().ifEmpty { null }
-        val draft = item.draft.copy(id = id, type = TxType.Expense, origin = Origin.Ai, inputText = line)
-        val photos = item.photos.take(ReceiptLimits.PER_OPERATION).map { it.copyFor(id) }
-        return FormStart(draft, photos, fromLine = line != null)
+        val result = c.ai as? AiUi.Result ?: return null
+        if (c.fromPhotos) {
+            val item = if (id == null) result.items.singleOrNull() else result.items.find { it.draft.id == id }
+            // Keep the original in the journal until Done. Back simply abandons the edited copy.
+            return item?.let { OperationRequest.ReviewReceipt(it.draft.copy(note = it.caption.orEmpty()), it.photos, it.issues) }
+        }
+        val item = result.items.singleOrNull()?.takeIf { id == null || it.draft.id == id } ?: return null
+        closeReading("edit")
+        return OperationRequest.New(item.draft.copy(type = TxType.Expense, origin = Origin.Ai, inputText = c.text.trim()))
+    }
+
+    fun onReceiptEdited(draft: Draft, photos: List<ReceiptPhoto>) = composer.update { c ->
+        val result = c.ai as? AiUi.Result ?: return@update c
+        if (!c.fromPhotos || c.busy) return@update c
+        val original = result.items.find { it.draft.id == draft.id } ?: return@update c
+        // The editor displays one item per line. Keep the original note byte-for-byte when only other fields changed.
+        val updated = if (draft.note == original.caption.orEmpty()) draft.copy(note = original.draft.note) else draft
+        val edited = aiItem(updated, names.value, draft.accountId).copy(photos = photos, caption = draft.note.ifBlank { null })
+        c.copy(ai = result.copy(items = result.items.map { if (it.draft.id == draft.id) edited else it }))
     }
 
     fun onFormRecorded() { composer.value = ComposerState() }
@@ -174,7 +201,7 @@ class JournalViewModel @Inject constructor(
     fun onSend() {
         val c = composer.value
         // Check the source state: two quick taps must never start two requests.
-        if (c.busy || c.text.isBlank() || c.ai is AiUi.Result) return
+        if (c.busy || c.fromPhotos || c.text.isBlank() || c.ai is AiUi.Result) return
         if (!secrets.hasKey.value) {
             composer.update { it.copy(ai = AiUi.Failed(Texts.AI_NO_KEY, false, needsKey = true)) }
             return
@@ -185,6 +212,7 @@ class JournalViewModel @Inject constructor(
         }
         request?.cancel()
         composer.update { it.copy(busy = true, ai = AiUi.Reading) }
+        Usage.event("read_start", "batch=${c.batchId} source=line")
         request = viewModelScope.launch {
             try {
                 val n = names.value
@@ -194,11 +222,13 @@ class JournalViewModel @Inject constructor(
                 if (composer.value.batchId != c.batchId) return@launch
                 val items = drafts.mapIndexed { index, d ->
                     val id = UUID.nameUUIDFromBytes("${c.batchId}:$index".toByteArray(Charsets.UTF_8)).toString()
-                    aiItem(d.copy(draft = d.draft.copy(id = id, accountId = d.draft.accountId ?: default,
-                        currency = d.draft.currency ?: choices.defaultCurrency)), n, default)
+                    val draft = d.draft.copy(id = id, accountId = d.draft.accountId ?: default, currency = d.draft.currency ?: choices.defaultCurrency)
+                    aiItem(draft, n, default, d)
                 }
+                val review = items.any { it.problems.isNotEmpty() || it.warnings.isNotEmpty() }
                 logItems("line", items)
-                if (items.any { it.problems.isNotEmpty() || it.warnings.isNotEmpty() }) {
+                logResult(c.batchId, items, review)
+                if (review) {
                     composer.update { it.copy(busy = false, ai = AiUi.Result(items)) }
                 } else save(items, c.batchId)
             } catch (e: CancellationException) { throw e }
@@ -207,7 +237,7 @@ class JournalViewModel @Inject constructor(
     }
 
     /** Photos of receipts, from the camera, the gallery or another app: DeepSeek reads them, the person checks and records. */
-    fun onPhotos(uris: List<Uri>, afterRead: () -> Unit = {}) {
+    fun onPhotos(uris: List<Uri>, source: String = "gallery", afterRead: () -> Unit = {}) {
         val c = composer.value
         if (uris.isEmpty() || c.busy || c.saving || c.ai is AiUi.Result) { afterRead(); return }
         if (!secrets.hasKey.value) {
@@ -217,8 +247,9 @@ class JournalViewModel @Inject constructor(
         }
         request?.cancel()
         val batch = UUID.randomUUID().toString()
+        Usage.event("read_start", "batch=$batch source=$source photos=${uris.size}")
         AppLog.i(TAG, "${uris.size} photo(s) to read")
-        composer.update { it.copy(batchId = batch, busy = true, ai = AiUi.Reading, fromPhotos = true, photos = emptyList()) }
+        composer.update { ComposerState(text = it.text, batchId = batch, busy = true, ai = AiUi.Reading, fromPhotos = true) }
         request = viewModelScope.launch {
             val chosen = uris.take(AiReader.MAX_PHOTOS)
             val photos = try {
@@ -234,15 +265,16 @@ class JournalViewModel @Inject constructor(
             } finally { afterRead() }
             if (composer.value.batchId != batch) return@launch
             if (photos.isEmpty()) {
+                Usage.event("read_failed", "batch=$batch stage=photos retryable=false")
                 composer.update { it.copy(busy = false, ai = AiUi.Failed(Texts.RECEIPT_FAILED, false), fromPhotos = false) }
                 return@launch
             }
-            composer.update { it.copy(photos = photos) }
             AppLog.i(TAG, "photos prepared: ${photos.joinToString { "${it.receipt.width}×${it.receipt.height} ${it.receipt.size / 1024} KB" }}")
             val notes = listOfNotNull(
                 Texts.PHOTOS_LIMIT.takeIf { uris.size > chosen.size },
                 Texts.photosSkipped(chosen.size - photos.size).takeIf { photos.size < chosen.size },
             )
+            composer.update { it.copy(photos = photos, photoNotes = notes) }
             readPhotos(batch, photos, notes)
         }
     }
@@ -257,15 +289,17 @@ class JournalViewModel @Inject constructor(
             val items = drafts.mapIndexed { index, d ->
                 val id = UUID.nameUUIDFromBytes("$batch:$index".toByteArray(Charsets.UTF_8)).toString()
                 val draft = d.draft.copy(id = id, accountId = d.draft.accountId ?: default, currency = d.draft.currency ?: choices.defaultCurrency)
-                aiItem(d.copy(draft = draft), n, default)
-                    .copy(caption = draft.note.ifBlank { null }, photos = d.receipt?.photos.orEmpty().map { photos[it].copyFor(id) })
+                val receipt = checkNotNull(d.receipt)
+                aiItem(draft, n, default, d).copy(
+                    caption = receipt.lines.joinToString("\n").ifBlank { null },
+                    photos = receipt.photos.map { photos[it].copyFor(id) },
+                )
             }
-            val receipts = drafts.mapNotNull { it.receipt?.let { r -> r to it.draft } }
-            val checks = receipts.filter { it.first.total == null }.map { (r, d) -> Texts.receiptNoTotal(Texts.receiptLabel(d.payee.ifBlank { null }, r.index)) }
-            val read = receipts.flatMap { it.first.photos }.toSet()
-            val unread = photos.indices.filter { it !in read }.map { Texts.photoUnread(it + 1) }
-            logItems("photos", items, notes + checks + unread)
-            composer.update { it.copy(busy = false, ai = AiUi.Result(items, notes + checks + unread)) }
+            val read = drafts.flatMap { it.receipt?.photos.orEmpty() }.toSet()
+            val result = AiUi.Result(items, notes, photos.indices.filter { it !in read })
+            logItems("photos", items, result.notes)
+            logResult(batch, items, review = true, unread = result.unread.size)
+            composer.update { it.copy(busy = false, ai = result) }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { failed(batch, e, Texts.RECEIPT_FAILED) }
         catch (_: OutOfMemoryError) { failed(batch, IllegalStateException("out of memory"), Texts.RECEIPT_FAILED) }
@@ -278,7 +312,7 @@ class JournalViewModel @Inject constructor(
 
     fun onCameraResult(success: Boolean) {
         val file = camera.taken(success) ?: return
-        onPhotos(listOf(Uri.fromFile(file))) { file.delete() }
+        onPhotos(listOf(Uri.fromFile(file)), source = "camera") { file.delete() }
     }
 
     private fun aiContext(n: Names) = AiContext(LocalDate.now(clock), clock.zone.id, Lang.en, n.categories,
@@ -302,18 +336,20 @@ class JournalViewModel @Inject constructor(
             }
             AiUi.Failed(message, e.retryable, e is AiFailure.NoKey || e is AiFailure.Auth)
         } else AiUi.Failed(fallback, true)
+        Usage.event("read_failed", "batch=$batch retryable=${ai.retryable}")
         if (composer.value.batchId == batch) composer.update { it.copy(busy = false, saving = false, ai = ai) }
     }
 
-    private fun aiItem(a: AiDraft, n: Names, default: String?): AiItem {
-        val built = DraftBuilder.build(a.draft, n.refs(), default, ZonedDateTime.now(clock))
-        val currency = a.draft.currency ?: n.account(a.draft.accountId ?: default)?.currency
-        val minor = currency?.let(Currencies::of)?.let { Decimal.parseHuman(a.draft.amount, it.exponent) }
-        val amount = if (minor != null) Format.money(minor, currency) else a.draft.amount.ifBlank { "—" }
+    private fun aiItem(draft: Draft, n: Names, default: String?, source: AiDraft? = null): AiItem {
+        val built = DraftBuilder.build(draft, n.refs(), default, ZonedDateTime.now(clock))
+        val currency = draft.currency ?: n.account(draft.accountId ?: default)?.currency
+        val minor = currency?.let(Currencies::of)?.let { Decimal.parseHuman(draft.amount, it.exponent) }
+        val amount = if (minor != null) Format.money(minor, currency) else draft.amount.ifBlank { "—" }
         val problems = buildList {
-            addAll(built.problems.map(Texts::problem))
-            if (!a.amountInText) add(Texts.AI_AMOUNT_NOT_IN_TEXT)
-            a.issues.forEach { issue -> add(when (issue) {
+            // A missing receipt total has its own action at the top of the review.
+            built.problems.filterNot { source?.receipt != null && it == Problem.AmountMissing }.mapTo(this, Texts::problem)
+            if (source?.amountInText == false) add(Texts.AI_AMOUNT_NOT_IN_TEXT)
+            source?.issues.orEmpty().forEach { issue -> add(if (source?.receipt != null) Texts.receiptIssue(issue) else when (issue) {
                 AiIssue.Currency -> Texts.AI_BAD_CURRENCY
                 AiIssue.Date -> Texts.AI_BAD_DATE
                 AiIssue.Time -> Texts.AI_BAD_TIME
@@ -321,26 +357,29 @@ class JournalViewModel @Inject constructor(
             }) }
         }
         val warnings = buildList {
-            a.unknownCategory?.let { add(Texts.aiUnknownCategory(it)) }
+            source?.unknownCategory?.let { add(Texts.aiUnknownCategory(it)) }
         }
-        val description = a.draft.description.ifBlank { null } ?: Texts.typeTitle(a.draft.type)
-        val category = n.categoryPath(a.draft.categoryId)?.takeIf { !it.equals(description, ignoreCase = true) }
-        val title = listOfNotNull(description, category, a.draft.payee.ifBlank { null }?.takeIf { a.receipt != null },
-            a.draft.date?.let { Format.shortDate(it, today.value) }).joinToString(" · ")
-        return AiItem(a.draft, title, amount, warnings, problems.distinct())
+        val description = draft.description.ifBlank { Texts.typeTitle(draft.type) }
+        val category = n.categoryPath(draft.categoryId)?.takeIf { !it.equals(description, ignoreCase = true) }
+        val title = listOfNotNull(description, category, draft.payee.ifBlank { null }?.takeIf { source?.receipt != null },
+            draft.date?.let { Format.shortDate(it, today.value) }).joinToString(" · ")
+        return AiItem(draft, title, amount, warnings, problems.distinct(), issues = source?.issues.orEmpty().toSet())
     }
 
     private suspend fun save(items: List<AiItem>, batchId: String) {
+        val reviewed = composer.value.ai is AiUi.Result
         composer.update { it.copy(busy = true, saving = true) }
         val results = if (items.any { it.photos.isNotEmpty() }) ledger.saveWithPhotos(items.map { it.draft to it.photos })
             else ledger.saveAll(items.map { it.draft })
         AppLog.i(TAG, "recorded ${items.size}: $results")
         val invalid = results.singleOrNull() as? SaveResult.Invalid
         if (invalid != null) {
+            Usage.event("batch_invalid", "batch=$batchId index=${invalid.index}")
             val updated = items.mapIndexed { i, item -> if (i == invalid.index) item.copy(problems = invalid.problems.map(Texts::problem)) else item }
-            composer.update { it.copy(busy = false, saving = false, ai = AiUi.Result(updated)) }
+            composer.update { it.copy(busy = false, saving = false, ai = (it.ai as? AiUi.Result)?.copy(items = updated) ?: AiUi.Result(updated)) }
             return
         }
+        Usage.event("batch_saved", "batch=$batchId reviewed=$reviewed count=${items.size}")
         // after photos the line is kept: it was not part of what was recorded
         composer.update { if (it.batchId != batchId) it else if (it.fromPhotos) ComposerState(text = it.text) else ComposerState() }
         // the new rows are the confirmation; a mistaken one is swiped away
@@ -349,15 +388,21 @@ class JournalViewModel @Inject constructor(
 
     fun onAiRetry() {
         val c = composer.value
+        if ((c.ai as? AiUi.Failed)?.retryable != true) return
+        Usage.event("read_retry", "batch=${c.batchId} photos=${c.fromPhotos}")
         if (!c.fromPhotos) { onSend(); return }
         if (c.busy || c.photos.isEmpty()) return
         request?.cancel()
         composer.update { it.copy(busy = true, ai = AiUi.Reading) }
-        request = viewModelScope.launch { readPhotos(c.batchId, c.photos, emptyList()) }
+        request = viewModelScope.launch { readPhotos(c.batchId, c.photos, c.photoNotes) }
     }
 
-    fun onAiClose() {
-        if (composer.value.saving) return
+    fun onAiClose() = closeReading("dismiss")
+
+    private fun closeReading(reason: String) {
+        val c = composer.value
+        if (c.saving) return
+        if (c.ai != AiUi.Idle) Usage.event("read_close", "batch=${c.batchId} reason=$reason reading=${c.busy} review=${c.ai is AiUi.Result}")
         request?.cancel()
         composer.update { if (it.fromPhotos) ComposerState(text = it.text) else it.copy(busy = false, ai = AiUi.Idle) }
     }
@@ -365,14 +410,14 @@ class JournalViewModel @Inject constructor(
     fun onAiRecord() {
         val c = composer.value
         val result = c.ai as? AiUi.Result ?: return
-        if (c.busy || result.items.any { it.problems.isNotEmpty() }) return
+        if (c.busy || !result.canRecord) return
         composer.update { it.copy(busy = true, saving = true) }
         request = viewModelScope.launch {
             try { save(result.items, c.batchId) }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 AppLog.e(TAG, "recording failed", e)
-                composer.update { it.copy(busy = false, saving = false, ai = AiUi.Result(result.items)) }
+                composer.update { it.copy(busy = false, saving = false, ai = result) }
                 notices.show(Notice(Texts.OPERATION_SAVE_FAILED))
             }
         }
@@ -386,7 +431,11 @@ class JournalViewModel @Inject constructor(
         viewModelScope.launch {
             val removed = ledger.delete(id) ?: return@launch
             AppLog.i(TAG, "deleted ${removed.tx.id} by a swipe")
-            notices.show(Notice(Texts.deleted(describe(removed.tx)), Texts.RESTORE_ONE, undo = { ledger.undo(removed) }))
+            Usage.event("deleted", "id=$id source=swipe")
+            notices.show(Notice(Texts.deleted(describe(removed.tx)), Texts.RESTORE_ONE, undo = {
+                ledger.undo(removed)
+                Usage.event("delete_undone", "id=$id source=swipe")
+            }))
         }
     }
 
@@ -396,6 +445,12 @@ class JournalViewModel @Inject constructor(
     }
 
     /** What the person is shown to check or what is recorded at once, as the log keeps it. */
+    private fun logResult(batch: String, items: List<AiItem>, review: Boolean, unread: Int = 0) {
+        Usage.event("read_result", "batch=$batch review=$review unread=$unread " +
+            "warnings=${items.sumOf { it.warnings.size }} problems=${items.sumOf { it.problems.size }} " +
+            "ids=${items.joinToString(",") { it.draft.id }}")
+    }
+
     private fun logItems(source: String, items: List<AiItem>, notes: List<String> = emptyList()) {
         AppLog.i(TAG, "read from $source: ${items.size} item(s)" + notes.joinToString("") { "\n  note: $it" } + items.joinToString("") { item ->
             "\n  ${item.amount} · ${item.title} · ${item.draft.tags.joinToString(" ") { "#$it" }} · photos ${item.photos.size}" +

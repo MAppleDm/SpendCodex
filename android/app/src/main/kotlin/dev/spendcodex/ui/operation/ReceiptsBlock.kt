@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -52,17 +53,20 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.spendcodex.Texts
+import dev.spendcodex.ui.TrackScreen
 import dev.spendcodex.coreui.AppTheme
 import dev.spendcodex.coreui.CameraIcon
 import dev.spendcodex.coreui.EditIcon
@@ -84,7 +88,7 @@ fun ReceiptsBlock(form: FormState, vm: OperationViewModel) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(ReceiptLimits.PER_OPERATION), vm::onPhotosPicked)
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture(), vm::onCameraResult)
     val enabled = !form.photoBusy && !form.busy && form.photos.size < ReceiptLimits.PER_OPERATION
-    val cover = form.photos.firstOrNull()?.let { photoBitmap(it, vm, 256).value }
+    val cover = form.photos.firstOrNull()?.let { photoBitmap(it, 256, vm::photoBytes).value }
     Row(
         Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -101,7 +105,7 @@ fun ReceiptsBlock(form: FormState, vm: OperationViewModel) {
     if (form.photos.isNotEmpty()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             form.photos.forEachIndexed { index, photo ->
-                val bitmap = if (index == 0) cover else photoBitmap(photo, vm, 256).value
+                val bitmap = if (index == 0) cover else photoBitmap(photo, 256, vm::photoBytes).value
                 Box(Modifier.size(88.dp, 112.dp).clip(RoundedCornerShape(14.dp)).background(AppTheme.colors.pressed)
                     .tap { viewing = photo }.testTag("receipt-${photo.receipt.id}"), contentAlignment = Alignment.Center) {
                     bitmap?.let { Image(it, Texts.receiptPhoto(index + 1), Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
@@ -139,7 +143,8 @@ fun ReceiptsBlock(form: FormState, vm: OperationViewModel) {
         )
     }
     viewing?.let { photo ->
-        ReceiptViewer(photo, vm, onClose = { viewing = null }, onRemove = { vm.onRemovePhoto(photo.receipt.id); viewing = null }, canRemove = !form.busy && !form.photoBusy)
+        ReceiptViewer(photo, onClose = { viewing = null }, loadBytes = vm::photoBytes,
+            onRemove = { vm.onRemovePhoto(photo.receipt.id); viewing = null }, canRemove = !form.busy && !form.photoBusy)
     }
 }
 
@@ -203,32 +208,60 @@ private fun ReceiptSourceOption(label: String, onClick: () -> Unit, modifier: Mo
 }
 
 @Composable
-private fun photoBitmap(photo: ReceiptPhoto, vm: OperationViewModel, maxSide: Int): State<ImageBitmap?> = produceState<ImageBitmap?>(null, photo.receipt.id, maxSide) {
+internal fun photoBitmap(
+    photo: ReceiptPhoto,
+    maxSide: Int,
+    loadBytes: suspend (ReceiptPhoto) -> ByteArray? = { it.bytes },
+): State<ImageBitmap?> = produceState<ImageBitmap?>(null, photo.receipt.id, maxSide) {
     value = withContext(Dispatchers.IO) {
-        try { vm.photoBytes(photo)?.let { ReceiptImages.thumbnail(it, maxSide)?.asImageBitmap() } }
+        try { loadBytes(photo)?.let { ReceiptImages.thumbnail(it, maxSide)?.asImageBitmap() } }
         catch (_: Exception) { null }
         catch (_: OutOfMemoryError) { null }
     }
 }
 
 @Composable
-private fun ReceiptViewer(photo: ReceiptPhoto, vm: OperationViewModel, onClose: () -> Unit, onRemove: () -> Unit, canRemove: Boolean) {
-    val bitmap by photoBitmap(photo, vm, ReceiptLimits.MAX_LONG_SIDE)
+internal fun ReceiptViewer(
+    photo: ReceiptPhoto,
+    onClose: () -> Unit,
+    loadBytes: suspend (ReceiptPhoto) -> ByteArray? = { it.bytes },
+    onRemove: (() -> Unit)? = null,
+    canRemove: Boolean = false,
+) {
+    TrackScreen("receipt_photo", photo.receipt.id)
+    val bitmap by photoBitmap(photo, ReceiptLimits.MAX_LONG_SIDE, loadBytes)
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
     var scale by remember(photo.receipt.id) { mutableFloatStateOf(1f) }
     var offset by remember(photo.receipt.id) { mutableStateOf(Offset.Zero) }
-    val transform = rememberTransformableState { zoom, pan, _ ->
-        scale = (scale * zoom).coerceIn(1f, 6f)
-        offset = if (scale <= 1f) Offset.Zero else offset + pan
+    // Limit panning to the fitted image, including a narrow receipt centred on a wide screen.
+    fun bounded(target: Offset): Offset {
+        val r = photo.receipt
+        val fit = minOf(viewport.width.toFloat() / r.width, viewport.height.toFloat() / r.height)
+        val x = ((r.width * fit * scale - viewport.width) / 2f).coerceAtLeast(0f)
+        val y = ((r.height * fit * scale - viewport.height) / 2f).coerceAtLeast(0f)
+        return Offset(target.x.coerceIn(-x, x), target.y.coerceIn(-y, y))
+    }
+    val transform = rememberTransformableState { centroid, zoom, pan, _ ->
+        val previous = scale
+        scale = (previous * zoom).coerceIn(1f, 6f)
+        val centre = Offset(viewport.width / 2f, viewport.height / 2f)
+        val pivot = if (centroid.isSpecified) centroid - centre else Offset.Zero
+        offset = bounded(pivot + (offset - pivot) * (scale / previous) + pan)
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Column(Modifier.fillMaxSize().background(AppTheme.colors.background).systemBarsPadding().testTag("receipt-viewer")) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextAction(Texts.AI_CLOSE, onClose, Modifier.testTag("receipt-close"))
                 Spacer(Modifier.weight(1f))
-                TextAction(Texts.DELETE, onRemove, Modifier.testTag("receipt-remove"), color = AppTheme.colors.error, enabled = canRemove)
+                if (onRemove != null) TextAction(Texts.DELETE, onRemove, Modifier.testTag("receipt-remove"), color = AppTheme.colors.error, enabled = canRemove)
             }
-            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().transformable(transform)
-                .pointerInput(photo.receipt.id) { detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 3f; offset = Offset.Zero }) }, contentAlignment = Alignment.Center) {
+            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().onSizeChanged { viewport = it; offset = bounded(offset) }
+                .transformable(transform).pointerInput(photo.receipt.id) {
+                    detectTapGestures(onDoubleTap = { point ->
+                        scale = if (scale > 1f) 1f else 3f
+                        offset = if (scale == 1f) Offset.Zero else bounded((Offset(size.width / 2f, size.height / 2f) - point) * scale)
+                    })
+                }, contentAlignment = Alignment.Center) {
                 bitmap?.let { image ->
                     Image(image, Texts.RECEIPTS, Modifier.fillMaxSize().graphicsLayer {
                         scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y

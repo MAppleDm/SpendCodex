@@ -69,6 +69,7 @@ fun AppRoot(s: Screens) {
     val dataState by s.data.state.collectAsStateWithLifecycle()
     Box(Modifier.fillMaxSize().background(AppTheme.colors.background)) {
         if (!settingsState.setupDone) {
+            TrackScreen("setup")
             val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { s.data.onRestorePicked(it) }
             SetupScreen(settingsState, s.settings,
                 onRestore = { picker.launch(arrayOf("application/zip", "application/json", "application/octet-stream", "*/*")) },
@@ -83,22 +84,39 @@ fun AppRoot(s: Screens) {
 private fun Pages(s: Screens) {
     val stack by s.nav.stack.collectAsStateWithLifecycle()
     val top = stack.last()
+    TrackScreen(when (top) {
+        Screen.Journal -> "journal"
+        Screen.Settings -> "settings"
+        Screen.Ai -> "ai_settings"
+        Screen.FormatDoc -> "format"
+        is Screen.Data -> "data"
+        is Screen.Search -> "search"
+        is Screen.Operation -> when (top.request) {
+            is OperationRequest.Edit -> "edit"
+            is OperationRequest.New -> "new"
+            is OperationRequest.ReviewReceipt -> "receipt_review"
+        }
+    }, top.key)
     val journal by s.journal.state.collectAsStateWithLifecycle()
     val journalState = rememberSaveableStateHolder()
 
     // pages that finish by themselves go back to where they were opened from
     LaunchedEffect(Unit) {
         s.operation.effects.collect { e ->
-            if (e is OperationEffect.Close) {
-                if (e.recordedFromLine) s.journal.onFormRecorded()
-                if (e.recorded) s.journal.onRecorded()
-                s.nav.back()
+            when (e) {
+                is OperationEffect.Close -> {
+                    if (e.recordedFromLine) s.journal.onFormRecorded()
+                    if (e.recorded) s.journal.onRecorded()
+                }
+                is OperationEffect.Reviewed -> s.journal.onReceiptEdited(e.draft, e.photos)
             }
+            s.nav.back()
         }
     }
-    fun editDraft() {
-        val start = s.journal.draftToEdit() ?: return
-        s.nav.push(Screen.Operation(OperationRequest.New(start.draft, start.photos), start.fromLine))
+    fun editDraft(id: String) {
+        if (s.nav.top != Screen.Journal) return
+        val request = s.journal.draftToEdit(id) ?: return
+        s.nav.push(Screen.Operation(request))
     }
 
     // back closes the innermost thing first: a list of choices, DeepSeek's answer, then the page
@@ -133,7 +151,7 @@ private fun Pages(s: Screens) {
                 )
             }
             is Screen.Operation -> {
-                LaunchedEffect(top.key) { s.operation.open(top.key, top.request, top.fromLine) }
+                LaunchedEffect(top.key) { s.operation.open(top.key, top.request) }
                 val state by s.operation.state.collectAsStateWithLifecycle()
                 if (state.form.key == top.key) OperationScreen(state, s.operation, onBack = { s.nav.back() })
             }

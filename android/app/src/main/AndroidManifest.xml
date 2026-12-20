@@ -4,6 +4,8 @@
     <!-- Only two things ever use the network, and only when the person asks: DeepSeek (if turned on) and the GitHub update check. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Saving a pair of ZIPs in Downloads on Android 8 and 9 only. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <!-- Only after the person downloads a GitHub release and taps "Установить". -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 

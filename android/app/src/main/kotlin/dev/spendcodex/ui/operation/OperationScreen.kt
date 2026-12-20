@@ -51,6 +51,7 @@ import dev.spendcodex.coreui.StatRow
 import dev.spendcodex.coreui.TextAction
 import dev.spendcodex.coreui.Token
 import dev.spendcodex.coreui.UnderlineField
+import dev.spendcodex.data.ai.AiIssue
 import dev.spendcodex.data.domain.CategoryKind
 import dev.spendcodex.data.domain.Currencies
 import dev.spendcodex.data.domain.DraftTime
@@ -71,23 +72,29 @@ fun OperationScreen(state: OperationUiState, vm: OperationViewModel, onBack: () 
     // missing account: the journal gets its one account when the record is stored)
     val shown = (f.problems.ifEmpty { live.filterNot { it == Problem.AmountMissing || it == Problem.AccountMissing } })
     fun problemsOf(field: Problem.Field) = shown.filter { it.field == field }
-    val detailsHaveErrors = shown.any {
+    val detailsHaveErrors = AiIssue.Date in f.pending || AiIssue.Time in f.pending || shown.any {
         when (it.field) {
             Problem.Field.Amount, Problem.Field.Currency, Problem.Field.Note, Problem.Field.Tags -> false
             else -> true
         }
     }
-    var showDetails by rememberSaveable(f.key) { mutableStateOf(false) }
+    var showDetails by rememberSaveable(f.key) { mutableStateOf(detailsHaveErrors) }
     val amountFocus = remember { FocusRequester() }
     LaunchedEffect(f.key, f.loading) {
         if (!f.loading && f.existing == null && d.amount.isBlank()) runCatching { amountFocus.requestFocus() }
     }
 
     Column(modifier.fillMaxSize().background(c.background).statusBarsPadding().imePadding()) {
-        PageHeader(if (f.existing != null) Texts.OPERATION else if (d.type == TxType.Refund) Texts.typeTitle(TxType.Refund) else Texts.NEW_OPERATION, onBack) {
+        val title = when {
+            f.reviewOnly -> Texts.EDIT_RECEIPT
+            f.existing != null -> Texts.OPERATION
+            d.type == TxType.Refund -> Texts.typeTitle(TxType.Refund)
+            else -> Texts.NEW_OPERATION
+        }
+        PageHeader(title, onBack) {
             TextAction(
-                if (f.busy) "…" else if (f.existing == null) Texts.RECORD else Texts.SAVE, vm::onSave,
-                Modifier.testTag("form-save"), enabled = !f.loading && !f.busy && !f.photoBusy,
+                if (f.busy) "…" else if (f.reviewOnly) Texts.DONE else if (f.existing == null) Texts.RECORD else Texts.SAVE, vm::onSave,
+                Modifier.testTag("form-save"), enabled = f.canSave,
             )
         }
         if (f.loading) return@Column
@@ -114,11 +121,11 @@ fun OperationScreen(state: OperationUiState, vm: OperationViewModel, onBack: () 
                     active = f.open == FormField.Currency, modifier = Modifier.testTag("form-currency"))
             }
             Errors(problemsOf(Problem.Field.Amount) + problemsOf(Problem.Field.Currency))
+            if (AiIssue.Currency in f.pending) CorrectionHint(AiIssue.Currency)
             if (f.open == FormField.Currency) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(16.dp)) {
                     (listOfNotNull(currency.ifEmpty { null }) + Currencies.common + Currencies.all.map { it.code }).distinct().forEach { code ->
-                        // what the unseen account moved in its own currency is not known for another currency
-                        Token(code, { vm.update { it.copy(currency = code, accountAmount = if (code == currency) it.accountAmount else "") }; vm.onOpen(null) }, active = code == currency)
+                        Token(code, { vm.onCurrency(code) }, active = code == currency)
                     }
                 }
             }
@@ -154,13 +161,14 @@ fun OperationScreen(state: OperationUiState, vm: OperationViewModel, onBack: () 
             if (detailsOpen) OperationDetails(state, vm, shown)
 
             val tagsErrors = problemsOf(Problem.Field.Tags)
-            val tagsOpen = f.open == FormField.Tags || tagsErrors.isNotEmpty()
+            val tagsOpen = f.open == FormField.Tags || tagsErrors.isNotEmpty() || AiIssue.Tags in f.pending
             DisclosureRow(
                 Texts.TAGS, d.tags.joinToString(" ") { "#$it" }.ifBlank { "—" }, tagsOpen,
                 onClick = { vm.onOpen(FormField.Tags) }, enabled = tagsErrors.isEmpty(),
                 modifier = Modifier.testTag("form-tags-toggle"),
             )
             if (tagsOpen) {
+                if (AiIssue.Tags in f.pending) CorrectionHint(AiIssue.Tags)
                 Column(Modifier.padding(horizontal = 20.dp)) {
                     UnderlineField(
                         f.tagsText, vm::onTags, Modifier.fillMaxWidth().testTag("form-tags"),
@@ -251,6 +259,7 @@ private fun OperationDetails(state: OperationUiState, vm: OperationViewModel, pr
         // when
         val date = d.date ?: state.today
         StatRow(Texts.DATE, Format.shortDate(date, state.today), Modifier.testTag("form-date"), onClick = { vm.onOpen(FormField.Date) })
+        if (AiIssue.Date in f.pending) CorrectionHint(AiIssue.Date)
         if (f.open == FormField.Date) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 (0L..13L).map { state.today.minusDays(it) }.forEach { day -> Token(Format.shortDate(day, state.today), { vm.onDate(day) }, active = day == date) }
@@ -267,6 +276,7 @@ private fun OperationDetails(state: OperationUiState, vm: OperationViewModel, pr
             DraftTime.Unknown -> Texts.TIME_UNKNOWN
         }
         StatRow(Texts.TIME, timeValue, Modifier.testTag("form-time"), onClick = { vm.onOpen(FormField.Time) })
+        if (AiIssue.Time in f.pending) CorrectionHint(AiIssue.Time)
         if (f.open == FormField.Time) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 UnderlineField(f.timeText, vm::onTimeText, Modifier.width(96.dp), placeholder = Texts.TIME_HINT, keyboardType = KeyboardType.Number,
@@ -321,6 +331,12 @@ private fun DisclosureRow(
         )
         ChevronIcon(AppTheme.colors.secondary, up = open)
     }
+}
+
+@Composable
+private fun CorrectionHint(issue: AiIssue) {
+    Text(Texts.receiptIssue(issue), style = AppTheme.type.secondary.copy(color = AppTheme.colors.error),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("form-correction"))
 }
 
 @Composable
