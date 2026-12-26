@@ -20,7 +20,13 @@ No chat or analytics dashboard.
 Examples: `coffee 4.50`, `taxi 12 yesterday`, `groceries 32.90 EUR`, `lunch 15 #work`, `coffee 4.50, bread 3`.
 Tags are optional in your text: DeepSeek adds relevant tags and reuses existing vocabulary.
 Unclear amounts, currencies or dates need clarification. An amount absent from the original note cannot be accepted
-through the AI confirmation action. Network failures preserve the note for retry.
+through the AI confirmation action. When the purpose is uncertain, DeepSeek can suggest a draft for confirmation.
+Temporary failures and unrecognized inputs get up to three attempts in total. Each attempt may incur API charges.
+Network failures preserve the note for retry.
+
+You can close the app after sending a note or a receipt. If enabled, notifications show progress and the result
+without revealing the note or amount. Tap Cancel in the journal to stop recognition. Force-stopping the app or
+losing the process interrupts the request and discards unsaved drafts.
 
 Tap the date in the header or a date divider in the journal to open the calendar and jump to a day.
 Tap a stored record to edit its comment, photos or details. A swipe right or the Delete action removes the record.

@@ -10,6 +10,7 @@ import java.util.UUID
 internal object Usage {
     private var session = "-"
     private var started = 0L
+    val isForeground get() = session != "-"
 
     fun foreground() {
         session = UUID.randomUUID().toString()

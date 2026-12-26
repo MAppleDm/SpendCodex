@@ -76,6 +76,11 @@ base64 `image_url` parts of the user message (see [the vision guide](https://api
 The key is provided by the user; tests use MockWebServer, never a paid account. The original typed note is retained in
 `input_text`, with `origin=ai`. Categories and generated tags are classifications, not additional financial facts.
 
+JournalInput owns the current request in application scope. ReadingService runs as a dataSync foreground service
+during recognition and automatic saving. The journal reconnects to the same in-memory state on reopening.
+Network errors, malformed responses and unrecognized inputs get up to three calls per send, with a short delay
+and a fresh prompt on retries. Authentication and permanent HTTP errors stop immediately. A suggestion requires
+explicit confirmation. Only recognition is retried, so there is a single save path for a successful batch.
 If the key or network is unavailable, the app keeps the note and offers key setup or a retry.
 Ordinary validated expense batches save atomically; unknown references require review; invalid money/date/currency blocks
 saving. Amounts absent from the text cannot be accepted through the AI confirmation action. Editing/cancelling input cancels

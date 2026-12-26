@@ -119,8 +119,8 @@ private fun Pages(s: Screens) {
         s.nav.push(Screen.Operation(request))
     }
 
-    // back closes the innermost thing first: a list of choices, DeepSeek's answer, then the page
-    BackHandler(enabled = stack.size > 1 || journal.composer.ai !is AiUi.Idle) {
+    // Back may leave a running request in the background. Only the explicit Cancel button stops it.
+    BackHandler(enabled = stack.size > 1 || (!journal.composer.busy && journal.composer.ai !is AiUi.Idle)) {
         when {
             stack.size > 1 -> s.nav.back()
             else -> s.journal.onAiClose()
@@ -223,6 +223,6 @@ private fun SettingsPage(s: Screens) {
             else runCatching { allowInstall.launch(UpdateInstaller.permissionIntent(context)) }.onFailure { s.updates.onInstallProblem(UpdateProblem.Installer) }
         },
         onOpenUrl = { runCatching { links.openUri(it) } },
-        onErased = { s.nav.home() },
+        onErased = { s.journal.onFormRecorded(); s.nav.home() },
     )
 }

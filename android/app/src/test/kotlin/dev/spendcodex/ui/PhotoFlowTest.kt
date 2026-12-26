@@ -332,7 +332,7 @@ class PhotoFlowTest {
     }
 
     @Test fun `a retry keeps skipped photo warnings and cannot submit the text as a receipt`() {
-        server.enqueue(MockResponse().setResponseCode(503))
+        repeat(3) { server.enqueue(MockResponse().setResponseCode(503)) }
         server.enqueue(answer(shop()))
         show()
         compose.runOnIdle { vm.onPhotos(listOf(receiptPhoto(), Uri.fromFile(File(env.context.cacheDir, "absent.jpg")))) }
@@ -341,7 +341,7 @@ class PhotoFlowTest {
         compose.onNodeWithTag("ai-retry").performClick()
         settle { vm.state.value.composer.ai is AiUi.Result }
         compose.onNodeWithText(Texts.photosSkipped(1)).assertIsDisplayed()
-        assertEquals(2, server.requestCount)
+        assertEquals(4, server.requestCount)
         compose.onNodeWithText(Texts.AI_DROP).performClick()
         settle { vm.state.value.canSend }
         assertEquals("обед 100", vm.state.value.composer.text)
@@ -349,10 +349,11 @@ class PhotoFlowTest {
     }
 
     @Test fun `an unreadable photo reports the error without making a draft`() {
-        server.enqueue(answer("""{"status":"unreadable","receipts":[]}"""))
+        repeat(3) { server.enqueue(answer("""{"status":"unreadable","receipts":[]}""")) }
         show()
         compose.runOnIdle { vm.onPhotos(listOf(receiptPhoto())) }
         settle { vm.state.value.composer.ai is AiUi.Failed }
+        assertEquals(3, server.requestCount)
         assertEquals(Texts.PHOTO_UNREADABLE, (vm.state.value.composer.ai as AiUi.Failed).message)
         compose.onNodeWithTag("ai-manual").assertDoesNotExist()
         assertNull(vm.draftToEdit())

@@ -14,6 +14,7 @@ import dev.spendcodex.data.settings.Language
 import dev.spendcodex.data.settings.SecretStore
 import dev.spendcodex.data.settings.Settings
 import dev.spendcodex.ui.Notices
+import dev.spendcodex.ui.journal.JournalInput
 import dev.spendcodex.ui.journal.JournalViewModel
 import dev.spendcodex.ui.operation.OperationViewModel
 import dev.spendcodex.ui.search.SearchViewModel
@@ -50,12 +51,14 @@ class AppEnv(language: Language = Language.Ru, modelUrl: String = "http://127.0.
     val ai = AiReader(OkHttpClient(), modelUrl, key = { secrets.deepseekKey })
     private val viewModels = mutableListOf<ViewModel>()
 
-    fun journal() = JournalViewModel(ledger, settings, secrets, ai, notices, clock, context).also { viewModels += it }
+    val input = JournalInput(ledger, settings, secrets, ai, notices, clock, context)
+    fun journal() = JournalViewModel(ledger, settings, secrets, input, notices, clock, context).also { viewModels += it }
     fun operation() = OperationViewModel(ledger, settings, notices, clock, context).also { viewModels += it }
     fun search() = SearchViewModel(ledger, clock).also { viewModels += it }
 
     fun close() {
         viewModels.forEach { it.viewModelScope.cancel() }
+        input.reset()
         db.close()
     }
 }

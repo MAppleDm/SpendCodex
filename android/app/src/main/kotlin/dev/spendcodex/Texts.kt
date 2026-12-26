@@ -50,6 +50,11 @@ object Texts {
     val NO_CATEGORY get() = t("без категории", "no category")
     val SEND_TO_AI get() = t("Строку прочитает DeepSeek: нажми «записать».", "DeepSeek will read the line: tap “record”.")
     val AI_READING get() = t("DeepSeek разбирает расход…", "DeepSeek is reading the expense…")
+    val AI_CHANNEL get() = t("Распознавание расходов", "Expense recognition")
+    val AI_SAVED get() = t("Запись сохранена в журнале", "Saved to the journal")
+    val AI_FAILED_NOTICE get() = t("Не удалось записать расход. Открой журнал для уточнения.", "Couldn’t record the expense. Open the journal to check.")
+    val AI_SUGGESTION get() = t("Похоже на расход. Проверь назначение и сумму.", "This looks like an expense. Check the description and amount.")
+    fun aiAttempt(attempt: Int, max: Int) = t("Повторяю разбор… Попытка $attempt из $max", "Trying again… Attempt $attempt of $max")
     val AI_SAVING get() = t("Сохраняю…", "Saving…")
     val AI_RESULT get() = t("Уточни перед записью", "Check before recording")
     val AI_DROP get() = t("не записывать", "discard")
@@ -61,7 +66,7 @@ object Texts {
     val AI_CONNECT get() = t("Настроить DeepSeek", "Set up DeepSeek")
     val AI_CONNECT_HINT get() = t("Для разбора текста и чеков нужен ключ DeepSeek.", "Reading text and receipts needs a DeepSeek key.")
     val AI_INPUT_LONG get() = t("Слишком длинная запись. Раздели её на несколько сообщений.", "This note is too long. Split it into several messages.")
-    val AI_EXPENSES_ONLY get() = t("Здесь записываем расходы. Доходы, переводы и остатки в журнал не добавлены. Возврат можно оформить из покупки.", "This journal records expenses. Income, transfers and balances were not added. Open a purchase to record its refund.")
+    val AI_EXPENSES_ONLY get() = t("Если это расход, укажи, за что заплатил, например «Саше 500 за обед». Доходы и переводы между своими счетами не записываются. Возврат можно оформить из покупки.", "For an expense, say what you paid for, e.g. “Alex 15 for lunch”. Income and transfers between your accounts are excluded. Open a purchase to record its refund.")
     val AI_NEEDS_AMOUNT get() = t("Укажи сумму каждого расхода — DeepSeek не будет её угадывать.", "Add the amount of each expense. DeepSeek will not guess it.")
     val AI_UNCLEAR get() = t("Не удалось однозначно понять расход. Уточни сумму, покупку или дату.", "The expense is unclear. Clarify the amount, purchase or date.")
     val AI_BAD_CURRENCY get() = t("DeepSeek вернул неизвестную валюту. Уточни её в тексте.", "DeepSeek returned an unknown currency. Specify it in the text.")
@@ -421,10 +426,12 @@ object Texts {
     val AI_TITLE get() = t("Разбор текста и чеков через DeepSeek", "Reading text and receipts with DeepSeek")
     val AI_EXPLAIN get() = t(
         "Нажатие на стрелку отправляет твой текст в DeepSeek (модель deepseek-flash) с твоим ключом. Модель выделяет расходы, выбирает категории и добавляет теги. " +
+            "Если разбор не удался, приложение сделает до трёх попыток. Можно закрыть приложение, пока идёт разбор. " +
             "После проверки записи сохраняются сразу; лишнюю запись можно смахнуть вправо. Неоднозначный ответ потребует уточнения. " +
             "Фото чека, снятое камерой слева от строки или выбранное в галерее, тоже уходит в DeepSeek: чек становится одной записью на сумму «Итого» со списком покупок и показывается для проверки перед записью. Фото уменьшается и отправляется без метаданных, а в записи хранится сжатая копия. " +
             "Вместе с текстом или фото отправляются текущая дата, часовой пояс, основная валюта, категории с ключевыми словами и названия тегов. История не отправляется. Нужны интернет и средства на API-аккаунте DeepSeek.",
         "The send arrow submits your text to DeepSeek (the deepseek-flash model) using your key. The model extracts expenses, chooses categories and adds tags. " +
+            "The app makes up to three attempts if recognition fails. You can close the app while it works. " +
             "Validated records save immediately; swipe a mistaken one right to delete it. Unclear answers need clarification. " +
             "A receipt photo, taken with the camera left of the line or chosen from the gallery, also goes to DeepSeek: the receipt becomes one record for its printed total, with the list of what was bought, and is shown for a check before recording. The photo is sent downsized and without metadata; the record keeps a compressed copy. " +
             "The request includes today's date, time zone, default currency, categories with keywords and tag names. Past records are not sent. Internet and a funded DeepSeek API account are required.",

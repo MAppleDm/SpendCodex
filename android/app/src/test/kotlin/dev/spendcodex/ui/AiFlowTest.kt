@@ -5,6 +5,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.lifecycle.viewModelScope
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.spendcodex.AppEnv
 import dev.spendcodex.Texts
@@ -18,6 +19,7 @@ import dev.spendcodex.ui.journal.JournalScreen
 import dev.spendcodex.ui.journal.JournalViewModel
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -158,8 +160,68 @@ class AiFlowTest {
         compose.onNodeWithTag("notice").assertDoesNotExist()
     }
 
-    @Test fun `network failure preserves text and retry plus repeated taps creates exactly one expense`() {
+    @Test fun `recognition survives closing the journal and retries a refusal and malformed response only until success`() {
+        server.enqueue(answer("", "unsupported").setBodyDelay(250, TimeUnit.MILLISECONDS))
+        server.enqueue(MockResponse().setBody("invalid JSON"))
+        server.enqueue(answer(coffee))
+        show()
+        type("кофе 4.50")
+        send()
+        settle { server.requestCount == 1 }
+        compose.runOnIdle { vm.viewModelScope.cancel() }
+        settle { count() == 1 && !env.input.state.value.busy }
+        val reopened = env.journal()
+        settle { reopened.state.value.rows.size == 1 }
+        assertEquals("", reopened.state.value.composer.text)
+        assertEquals(3, server.requestCount)
+        val prompts = List(3) { server.takeRequest().body.readUtf8() }
+        assertEquals(3, prompts.distinct().size)
+        assertTrue(prompts.all { it.contains("кофе 4.50") })
+    }
+
+    @Test fun `a suggested expense remains a draft on reopening until confirmed`() {
+        server.enqueue(answer("", "unclear"))
+        server.enqueue(answer(coffee, "suggestion"))
+        show()
+        type("кофе 4.50")
+        send()
+        settle { vm.state.value.composer.ai is AiUi.Result }
+        compose.onNodeWithText(Texts.AI_SUGGESTION).assertIsDisplayed()
+        val reopened = env.journal()
+        settle { reopened.state.value.composer.ai is AiUi.Result }
+        assertEquals(0, count())
+        compose.runOnIdle { reopened.onAiRecord() }
+        settle { count() == 1 }
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun `a refused key stops immediately without another charge`() {
+        server.enqueue(MockResponse().setResponseCode(401))
+        show()
+        type("кофе 4.50")
+        send()
+        settle { vm.state.value.composer.ai is AiUi.Failed }
+        assertTrue((vm.state.value.composer.ai as AiUi.Failed).needsKey)
+        assertEquals(1, server.requestCount)
+        assertEquals(0, count())
+    }
+
+    @Test fun `explicit cancel stops the automatic retry`() {
         server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(answer(coffee))
+        show()
+        type("кофе 4.50")
+        send()
+        settle { server.requestCount == 1 }
+        compose.runOnIdle { vm.onAiClose() }
+        Thread.sleep(800)
+        settle { vm.state.value.composer.ai == AiUi.Idle }
+        assertEquals(1, server.requestCount)
+        assertEquals(0, count())
+    }
+
+    @Test fun `network failure preserves text and retry plus repeated taps creates exactly one expense`() {
+        repeat(3) { server.enqueue(MockResponse().setResponseCode(503)) }
         server.enqueue(answer(coffee).setBodyDelay(300, TimeUnit.MILLISECONDS))
         show()
         type("кофе 4.50")
@@ -169,7 +231,7 @@ class AiFlowTest {
         assertEquals(0, count())
         compose.runOnIdle { vm.onAiRetry(); vm.onAiRetry(); vm.onSend() }
         settle { count() == 1 && !vm.state.value.composer.busy }
-        assertEquals(2, server.requestCount)
+        assertEquals(4, server.requestCount)
     }
 
     @Test fun `editing the text cancels an in flight response so a stale expense is never saved`() {
@@ -200,11 +262,12 @@ class AiFlowTest {
     }
 
     @Test fun `income is rejected instead of being turned into an expense`() {
-        server.enqueue(answer("", status = "unsupported"))
+        repeat(3) { server.enqueue(answer("", status = "unsupported")) }
         show()
         type("зарплата 3000")
         send()
         settle { vm.state.value.composer.ai is AiUi.Failed }
+        assertEquals(3, server.requestCount)
         compose.onNodeWithText(Texts.AI_EXPENSES_ONLY).assertExists()
         assertEquals(0, count())
     }

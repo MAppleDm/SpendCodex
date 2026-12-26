@@ -1,12 +1,15 @@
 package dev.spendcodex
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -16,7 +19,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import dagger.hilt.android.AndroidEntryPoint
 import dev.spendcodex.coreui.AppTheme
 import dev.spendcodex.coreui.CoreTexts
@@ -31,6 +36,7 @@ import dev.spendcodex.ui.NavViewModel
 import dev.spendcodex.ui.Screens
 import dev.spendcodex.ui.data.DataViewModel
 import dev.spendcodex.ui.journal.JournalViewModel
+import dev.spendcodex.ui.journal.ReadingService
 import dev.spendcodex.ui.lock.AppLock
 import dev.spendcodex.ui.lock.Biometrics
 import dev.spendcodex.ui.lock.LockScreen
@@ -42,6 +48,7 @@ import dev.spendcodex.ui.search.SearchViewModel
 import dev.spendcodex.ui.settings.SettingsViewModel
 import dev.spendcodex.ui.update.UpdateViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @AndroidEntryPoint
@@ -57,6 +64,23 @@ class MainActivity : FragmentActivity() {
 
     @Inject lateinit var settings: Settings
     @Inject lateinit var lock: AppLock
+
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    private fun askForNotificationsOnFirstRead() {
+        if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        val prefs = getSharedPreferences("notifications", MODE_PRIVATE)
+        if (prefs.getBoolean("asked", false)) return
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                journal.state.first { it.composer.busy }
+                if (!prefs.getBoolean("asked", false)) {
+                    prefs.edit().putBoolean("asked", true).apply()
+                    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -84,11 +108,13 @@ class MainActivity : FragmentActivity() {
         }
         // with the lock on the app's picture is not kept in the list of recent apps
         lifecycleScope.launch { lock.enabled.collect { hideInRecents(it) } }
+        askForNotificationsOnFirstRead()
         if (savedInstanceState == null) takeShared(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.action == ReadingService.OPEN_JOURNAL) nav.home()
         takeShared(intent)
     }
 
@@ -152,6 +178,7 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         AppLog.d("App", "foreground")
         Usage.foreground()
+        ReadingService.clearResult(this)
         lock.onForeground()
         journal.onForeground()
     }

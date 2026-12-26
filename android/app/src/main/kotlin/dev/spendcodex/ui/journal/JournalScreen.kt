@@ -273,14 +273,8 @@ private fun AiPanel(c: ComposerState, vm: JournalViewModel, onEditDraft: (String
         AiUi.Idle -> Unit
         AiUi.Reading -> Column(Modifier.fillMaxWidth().testTag("ai-reading")) {
             Hairline()
-            val reading = when {
-                c.saving -> Texts.AI_SAVING
-                !c.fromPhotos -> Texts.AI_READING
-                c.photos.isEmpty() -> Texts.RECEIPT_PROCESSING
-                else -> Texts.PHOTO_READING
-            }
             Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                FeedNote(reading, NoteTone.Info, Modifier.weight(1f))
+                FeedNote(c.progress, NoteTone.Info, Modifier.weight(1f))
                 if (!c.saving) TextAction(Texts.CANCEL, vm::onAiClose)
             }
             PhotoStrip(c.photos, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
